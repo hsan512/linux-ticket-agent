@@ -82,9 +82,10 @@ jobs:
             - name: Check docker-compose.yml
               run: docker compose config -q
               env:
-                  # the file requires both variables; nothing starts here, so any value works
+                  # the file requires these variables; nothing starts here, so any value works
                   OPENAI_API_KEY: dummy
                   GRAFANA_ADMIN_PASSWORD: dummy
+                  POSTGRES_PASSWORD: dummy
             - name: Check Prometheus config
               run: $PROMTOOL check config prometheus.yml
             - name: Check alert rules
@@ -96,6 +97,7 @@ jobs:
         env:
             OPENAI_API_KEY: dummy  # required by docker-compose.yml; the API is not started
             GRAFANA_ADMIN_PASSWORD: smoke-test-only
+            POSTGRES_PASSWORD: dummy  # required by docker-compose.yml; Postgres is not started
         steps:
             - name: Checkout repository
               uses: actions/checkout@v7
