@@ -9,6 +9,8 @@ data/raw/
 data/processed/*
 !data/processed/command_packages.json
 data/qdrant_storage/
+data/postgres/
+
 # hand-off queue: real tickets sent to the API
 data/handoff/
 eval/runs/

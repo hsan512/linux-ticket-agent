@@ -6,6 +6,24 @@ services:
     volumes:
       - ./data/qdrant_storage:/qdrant/storage
     restart: unless-stopped
+  
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: ticket_agent
+      POSTGRES_DB: ticket_agent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD before docker compose up}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432"     # localhost only, for psql and the tests
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ticket_agent -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
 
   api:
     build: .  # the repository root
@@ -15,10 +33,14 @@ services:
       QDRANT_URL: http://qdrant:6333  # the service name; "localhost" inside a container is the container
       # read from the shell that runs compose, never stored in the image; fails fast if unset
       OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in the shell before docker compose up}
+      DATABASE_URL: postgresql+psycopg://ticket_agent:${POSTGRES_PASSWORD}@postgres:5432/ticket_agent
     volumes:
       - ./data/handoff:/app/data/handoff  # the hand-off queue outlives the container
     depends_on:
-      - qdrant  # starts first; the API retries via restart if Qdrant is not ready yet
+      qdrant:  # starts first; the API retries via restart if Qdrant is not ready yet
+        condition: service_started
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   # Local stand-in for CloudFront: the page (frontend/) and the API on one origin,

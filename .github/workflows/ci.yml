@@ -7,6 +7,23 @@ on:
 jobs:
     test:
         runs-on: ubuntu-latest
+        services:
+            # the database tests (tests/test_db_schema.py) need a real Postgres; without
+            # one they skip, so CI would pass without running them
+            postgres:
+                image: postgres:18.7-alpine  # same image as docker-compose.yml
+                env:
+                    POSTGRES_USER: ticket_agent
+                    POSTGRES_PASSWORD: ci-only  # throwaway: this server lives only in the CI run
+                    POSTGRES_DB: ticket_agent
+                ports:
+                    - 5432:5432
+                # the steps start only once Postgres accepts connections
+                options: >-
+                    --health-cmd "pg_isready -U ticket_agent"
+                    --health-interval 2s
+                    --health-timeout 5s
+                    --health-retries 15
         steps:
             - name: Checkout repository
               uses: actions/checkout@v7
@@ -19,6 +36,9 @@ jobs:
               run: pip install -r requirements.txt
             - name: Run tests
               run: python -m pytest -q
+              env:
+                  # the fixture drops and recreates this database on every run
+                  TEST_DATABASE_URL: postgresql+psycopg://ticket_agent:ci-only@localhost:5432/ticket_agent_test
     docker:
         runs-on: ubuntu-latest
         steps:
