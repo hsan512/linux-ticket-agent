@@ -1,3 +1,4 @@
+alembic==1.20.1
 bashlex==0.18
 fastapi==0.162.0
 langchain-core==1.6.12
@@ -9,11 +10,14 @@ llama-index-vector-stores-qdrant==0.10.4
 openai==3.35.1
 prometheus-client==0.26.0
 prometheus-fastapi-instrumentator==8.1.0
+psycopg[binary]==3.3.9
 py7zr==1.1.4
 pydantic==2.14.1
 pytest==9.1.1
+python-dotenv==1.2.4
 qdrant-client==1.19.1
 ruff==0.17.4
 slowapi==0.1.10
+sqlalchemy==2.1.9
 tiktoken==0.14.0
 uvicorn==0.54.0
