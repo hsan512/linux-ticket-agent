@@ -143,6 +143,26 @@ def test_absurd_sizes_are_rejected(
     assert response.status_code == 422 and graph.inputs == [] and not queue.exists()
 
 
+@pytest.mark.parametrize(
+    ("title", "question"),
+    [("", "q"), ("   ", "q"), ("t", ""), ("t", " \n\t ")],
+    ids=["empty title", "blank title", "empty question", "blank question"],
+)
+def test_blank_title_or_question_is_rejected(
+    client: TestClient, queue: Path, title: str, question: str
+) -> None:
+    response, graph = _post_raw(client, title, question)
+    assert response.status_code == 422 and graph.inputs == [] and not queue.exists()
+
+
+def test_surrounding_whitespace_is_stripped_before_the_agent_sees_it(
+    client: TestClient,
+) -> None:
+    response, graph = _post_raw(client, "  disk full  ", "\n  df says 100%  \n")
+    assert response.status_code == 200
+    assert graph.inputs[0]["ticket"] == "disk full\n\ndf says 100%"
+
+
 def test_log_has_outcome_and_cost_but_not_the_ticket(
     client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:

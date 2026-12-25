@@ -5,15 +5,22 @@ The database is TEST_DATABASE_URL, else .env's DATABASE_URL with "_test" appende
 the name; it is dropped and recreated each run, and only a name ending in "_test" is
 accepted. Without a reachable Postgres the database tests are skipped."""
 
+import os
 from pathlib import Path
 
-import pytest
-from fastapi.testclient import TestClient
+# db.session builds the app's engine from DATABASE_URL when it is imported (api.auth
+# imports it). Tests never use that engine: routes get the test session through
+# dependency_overrides. So it points at a port nothing listens on, and an accidental
+# use fails loudly instead of touching a real database. Set before the imports below.
+os.environ["DATABASE_URL"] = "postgresql+psycopg://unused@127.0.0.1:1/unused"
 
-import api.main
-from api.budget import DailyBudget
-from api.handoff import save_handoff
-from api.main import app
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+import api.main  # noqa: E402
+from api.budget import DailyBudget  # noqa: E402
+from api.handoff import save_handoff  # noqa: E402
+from api.main import app  # noqa: E402
 
 
 @pytest.fixture

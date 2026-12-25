@@ -14,12 +14,12 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -154,12 +154,14 @@ class TicketRequest(BaseModel):
     """The request body for one ticket: a title and the question text."""
 
     # hard limits (422): far beyond any real question; Stack Exchange's own limits are
-    # 150 and 30,000
-    title: str = Field(max_length=200, description="A one-line summary of the problem.")
-    question_text: str = Field(
-        max_length=30_000,
-        description="The full question: what was tried, what happened.",
-    )
+    # 150 and 30,000. Surrounding whitespace is stripped first, so a blank title or
+    # question ("" or only spaces) is a 422 too, and never reaches the paid agent.
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ] = Field(description="A one-line summary of the problem.")
+    question_text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30_000)
+    ] = Field(description="The full question: what was tried, what happened.")
 
 
 @asynccontextmanager
