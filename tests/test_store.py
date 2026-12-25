@@ -219,6 +219,111 @@ def test_create_ticket_does_not_commit(session):
     assert session.scalar(select(func.count()).select_from(AgentRun)) == 0
 
 
+# --- create_escalated_ticket ----------------------------------------------------------
+# A question too long for the agent, or one sent when the daily budget is spent, goes
+# straight to a person: the ticket starts escalated, with the question and a system
+# notice, and no run (the agent is never started).
+
+NOTICE = "Your question has been passed to a person."
+
+
+def test_create_escalated_ticket_returns_a_flushed_escalated_ticket(session):
+    user = store.get_or_create_user(session, "user_a")
+
+    ticket = store.create_escalated_ticket(session, user.id, "disk full", "q", NOTICE)
+
+    assert isinstance(ticket, Ticket)  # just the ticket: there is no run to return
+    assert isinstance(ticket.id, uuid.UUID)  # flushed: Postgres gave it an id
+    assert ticket in session
+
+
+def test_create_escalated_ticket_writes_the_question_then_the_notice(session):
+    user = store.get_or_create_user(session, "user_a")
+    ticket = store.create_escalated_ticket(
+        session, user.id, "disk full", "df says 100%", NOTICE
+    )
+    ticket_id = ticket.id
+    session.expunge_all()  # read back what is in the database, not the Python objects
+
+    saved = session.get(Ticket, ticket_id)
+    assert (saved.requester_id, saved.title, saved.status) == (
+        user.id,
+        "disk full",
+        "escalated",
+    )
+    assert saved.assignee_id is None and saved.solved_by is None
+
+    # the order the page shows: Ticket.messages is ordered by (created_at, id)
+    messages = session.scalars(
+        select(Message)
+        .where(Message.ticket_id == ticket_id)
+        .order_by(Message.created_at, Message.id)
+    ).all()
+    assert [(m.role, m.author_id, m.body) for m in messages] == [
+        ("user", user.id, "df says 100%"),
+        ("system", None, NOTICE),
+    ]
+    assert all(m.run_id is None for m in messages)
+    assert all(m.is_internal is False for m in messages)  # the asker sees both
+
+
+def test_create_escalated_ticket_starts_no_run(session):
+    user = store.get_or_create_user(session, "user_a")
+
+    ticket = store.create_escalated_ticket(session, user.id, "disk full", "q", NOTICE)
+
+    runs = session.scalar(
+        select(func.count())
+        .select_from(AgentRun)
+        .where(AgentRun.ticket_id == ticket.id)
+    )
+    assert runs == 0
+
+
+def test_create_escalated_ticket_shows_the_asker_both_messages(session):
+    """Through the same read the ticket page uses."""
+    user = store.get_or_create_user(session, "user_a")
+    ticket = store.create_escalated_ticket(
+        session, user.id, "disk full", "df says 100%", NOTICE
+    )
+    session.expunge_all()
+
+    seen = store.get_ticket(session, user=user, ticket_id=ticket.id)
+
+    assert seen.status == "escalated"
+    assert [(m.role, m.body) for m in seen.messages] == [
+        ("user", "df says 100%"),
+        ("system", NOTICE),
+    ]
+    assert seen.agent_runs == []
+
+
+def test_create_escalated_ticket_keeps_tickets_apart(session):
+    user = store.get_or_create_user(session, "user_a")
+    other, _ = store.create_ticket(session, user.id, "normal", "q1", "v4")
+
+    escalated = store.create_escalated_ticket(session, user.id, "long", "q2", NOTICE)
+
+    assert escalated.id != other.id
+    assert ticket_status(session, other.id) == "open"
+    other_roles = session.scalars(
+        select(Message.role).where(Message.ticket_id == other.id)
+    ).all()
+    assert other_roles == ["user"]
+
+
+def test_create_escalated_ticket_does_not_commit(session):
+    """The caller owns the transaction: after a rollback nothing is left."""
+    user = store.get_or_create_user(session, "user_a")
+    savepoint = session.begin_nested()
+
+    store.create_escalated_ticket(session, user.id, "disk full", "q", NOTICE)
+    savepoint.rollback()
+
+    assert session.scalar(select(func.count()).select_from(Ticket)) == 0
+    assert session.scalar(select(func.count()).select_from(Message)) == 0
+
+
 # --- get_ticket -----------------------------------------------------------------------
 # Called with keyword arguments: the contract is about names, not parameter order.
 
@@ -827,3 +932,188 @@ def test_recover_stale_runs_leaves_tickets_open_with_only_the_question(session):
 def test_stale_run_error_is_a_non_empty_string():
     assert isinstance(store.STALE_RUN_ERROR, str)
     assert store.STALE_RUN_ERROR.strip()
+
+
+# --- assign_ticket / reassign_ticket --------------------------------------------------
+# Pull model: an escalated ticket starts unassigned and a staff member claims it. A
+# reassignment needs a reason, which only staff see (an internal note); the asker gets a
+# fixed public notice. Checking that the target is staff is the caller's job.
+
+
+def make_staff(s: Session, clerk_user_id: str) -> User:
+    user = store.get_or_create_user(s, clerk_user_id)
+    s.execute(update(User).where(User.id == user.id).values(role="staff"))
+    return user
+
+
+@pytest.fixture
+def escalated(session):
+    """An escalated, unassigned ticket of user_a's, and two staff members."""
+    asker = store.get_or_create_user(session, "user_a")
+    ticket = store.create_escalated_ticket(session, asker.id, "long", "q", NOTICE)
+    return asker, ticket, make_staff(session, "staff_a"), make_staff(session, "staff_b")
+
+
+def assignee(s: Session, ticket_id) -> int | None:
+    return s.scalar(select(Ticket.assignee_id).where(Ticket.id == ticket_id))
+
+
+def all_messages(s: Session, ticket_id) -> list[Message]:
+    return list(
+        s.scalars(
+            select(Message)
+            .where(Message.ticket_id == ticket_id)
+            .order_by(Message.created_at, Message.id)
+        )
+    )
+
+
+def test_assign_ticket_claims_an_unassigned_escalated_ticket(session, escalated):
+    _, ticket, staff_a, _ = escalated
+
+    assert store.assign_ticket(session, ticket.id, staff_a.id) is True
+
+    assert assignee(session, ticket.id) == staff_a.id
+    assert ticket_status(session, ticket.id) == "escalated"  # status unchanged
+    assert len(all_messages(session, ticket.id)) == 2  # question + notice, nothing new
+
+
+def test_assign_ticket_lets_only_the_first_claim_win(session, escalated):
+    """Two staff pressing "take it" at once: the second gets False."""
+    _, ticket, staff_a, staff_b = escalated
+    assert store.assign_ticket(session, ticket.id, staff_a.id) is True
+
+    assert store.assign_ticket(session, ticket.id, staff_b.id) is False
+    assert assignee(session, ticket.id) == staff_a.id
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": "open"},
+        {"status": "solved", "solved_by": "staff"},
+        {"status": "closed"},
+    ],
+    ids=["open", "solved", "closed"],
+)
+def test_assign_ticket_only_claims_escalated_tickets(session, escalated, fields):
+    _, ticket, staff_a, _ = escalated
+    session.execute(update(Ticket).where(Ticket.id == ticket.id).values(**fields))
+
+    assert store.assign_ticket(session, ticket.id, staff_a.id) is False
+    assert assignee(session, ticket.id) is None
+
+
+def test_assign_ticket_returns_false_for_an_unknown_ticket(session, escalated):
+    _, _, staff_a, _ = escalated
+
+    assert store.assign_ticket(session, uuid.uuid4(), staff_a.id) is False
+
+
+def test_assign_ticket_touches_only_that_ticket(session, escalated):
+    asker, ticket, staff_a, _ = escalated
+    other = store.create_escalated_ticket(session, asker.id, "other", "q2", NOTICE)
+
+    store.assign_ticket(session, ticket.id, staff_a.id)
+
+    assert assignee(session, other.id) is None
+
+
+def test_reassign_ticket_hands_the_ticket_over_with_a_note_and_a_notice(
+    session, escalated
+):
+    _, ticket, staff_a, staff_b = escalated
+    store.assign_ticket(session, ticket.id, staff_a.id)
+
+    assert (
+        store.reassign_ticket(session, ticket.id, staff_a.id, staff_b.id, "needs LVM")
+        is True
+    )
+
+    assert assignee(session, ticket.id) == staff_b.id
+    assert ticket_status(session, ticket.id) == "escalated"
+    note, notice = all_messages(session, ticket.id)[2:]  # after question + notice
+    # for staff: who (author) and why (the reason), hidden from the asker
+    assert (note.role, note.author_id, note.is_internal) == ("human", staff_a.id, True)
+    assert "needs LVM" in note.body
+    # for the asker: that it happened, without the reason
+    assert (notice.role, notice.author_id, notice.is_internal) == (
+        "system",
+        None,
+        False,
+    )
+    assert "needs LVM" not in notice.body
+
+
+def test_reassign_ticket_shows_the_asker_only_the_notice(session, escalated):
+    asker, ticket, staff_a, staff_b = escalated
+    store.assign_ticket(session, ticket.id, staff_a.id)
+    store.reassign_ticket(session, ticket.id, staff_a.id, staff_b.id, "A is on leave")
+    session.flush()  # the messages are only pending; a route's commit would flush them
+    session.expunge_all()
+
+    seen = store.get_ticket(session, user=asker, ticket_id=ticket.id)
+
+    assert [m.role for m in seen.messages] == ["user", "system", "system"]
+    assert all("on leave" not in m.body for m in seen.messages)
+
+
+@pytest.mark.parametrize("reason", ["", "   ", "\n\t"], ids=["empty", "spaces", "tab"])
+def test_reassign_ticket_requires_a_reason(session, escalated, reason):
+    _, ticket, staff_a, staff_b = escalated
+    store.assign_ticket(session, ticket.id, staff_a.id)
+
+    with pytest.raises(ValueError):
+        store.reassign_ticket(session, ticket.id, staff_a.id, staff_b.id, reason)
+
+    assert assignee(session, ticket.id) == staff_a.id
+    assert len(all_messages(session, ticket.id)) == 2
+
+
+def test_reassign_ticket_needs_an_assigned_ticket(session, escalated):
+    """An unassigned ticket is claimed (assign_ticket), not reassigned."""
+    _, ticket, staff_a, staff_b = escalated
+
+    assert (
+        store.reassign_ticket(session, ticket.id, staff_a.id, staff_b.id, "why")
+        is False
+    )
+    assert assignee(session, ticket.id) is None
+    assert len(all_messages(session, ticket.id)) == 2  # no note, no notice
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"status": "solved", "solved_by": "staff"}, {"status": "closed"}],
+    ids=["solved", "closed"],
+)
+def test_reassign_ticket_leaves_finished_tickets_alone(session, escalated, fields):
+    _, ticket, staff_a, staff_b = escalated
+    store.assign_ticket(session, ticket.id, staff_a.id)
+    session.execute(update(Ticket).where(Ticket.id == ticket.id).values(**fields))
+
+    assert (
+        store.reassign_ticket(session, ticket.id, staff_a.id, staff_b.id, "why")
+        is False
+    )
+    assert assignee(session, ticket.id) == staff_a.id
+    assert len(all_messages(session, ticket.id)) == 2
+
+
+def test_reassign_ticket_returns_false_for_an_unknown_ticket(session, escalated):
+    _, _, staff_a, staff_b = escalated
+
+    assert (
+        store.reassign_ticket(session, uuid.uuid4(), staff_a.id, staff_b.id, "why")
+        is False
+    )
+    assert session.scalar(select(func.count()).select_from(Message)) == 2
+
+
+def test_reassign_ticket_writes_rows_that_pass_the_constraints(session, escalated):
+    """The messages CHECKs run at flush; reassign_ticket itself does not flush."""
+    _, ticket, staff_a, staff_b = escalated
+    store.assign_ticket(session, ticket.id, staff_a.id)
+    store.reassign_ticket(session, ticket.id, staff_a.id, staff_b.id, "needs LVM")
+
+    session.flush()  # raises IntegrityError if a message breaks a CHECK

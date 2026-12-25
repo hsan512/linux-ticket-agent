@@ -7,11 +7,23 @@ when a route builds its response from a ticket it just created.
 """
 
 import os
+from collections.abc import Iterator
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
-engine = create_engine(os.environ.get("DATABASE_URL"))
+engine = create_engine(os.environ["DATABASE_URL"])
 
 # a sessionmaker(), also in the same scope as the engine
 SessionLocal = sessionmaker(expire_on_commit=False, bind=engine)
+
+
+def get_session() -> Iterator[Session]:
+    """One session per request, as a FastAPI dependency.
+
+    Closed after the response; anything not committed by then is rolled back. The
+    route (or another dependency, such as current_user) commits. FastAPI caches it per
+    request, so every dependency of one request shares this session.
+    """
+    with SessionLocal() as session:
+        yield session

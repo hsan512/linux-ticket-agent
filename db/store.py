@@ -90,6 +90,38 @@ def create_ticket(
     return ticket, agent_run
 
 
+def create_escalated_ticket(
+    s: Session, user_id: int, title: str, body: str, notice: str
+) -> Ticket:
+    """Open a ticket that goes straight to a person: escalated, with the question and
+    a system notice, and no run (the agent is never started).
+
+    For a question longer than the agent was tested on, or when the daily budget is
+    spent. `notice` is the asker-facing text, chosen by the caller. The question is
+    added first so it shows first (both rows share created_at; the id breaks the tie).
+    Flushed, not committed: the caller commits.
+    """
+    ticket = Ticket(
+        requester_id=user_id,
+        title=title,
+        status="escalated",
+    )
+    user_message = Message(
+        role="user",
+        author_id=user_id,
+        body=body,
+    )
+    system_message = Message(
+        role="system",
+        body=notice,
+    )
+    ticket.messages.append(user_message)
+    ticket.messages.append(system_message)
+    s.add(ticket)
+    s.flush()
+    return ticket
+
+
 def get_ticket(s: Session, user: User, ticket_id: uuid.UUID) -> Ticket | None:
     """One ticket with its messages and runs loaded, as `user` may see it.
 
@@ -293,3 +325,64 @@ def recover_stale_runs(s: Session) -> int:
         .values(status="error", finished_at=func.now(), error=STALE_RUN_ERROR)
     )
     return s.execute(stmt).rowcount
+
+
+def assign_ticket(s: Session, ticket_id: uuid.UUID, staff_id: int) -> bool:
+    """Claim an unassigned escalated ticket for `staff_id` (staff pull from the queue).
+
+    Guarded on `assignee_id IS NULL`, so when two staff claim at once only one wins.
+    False, changing nothing, when the ticket does not exist, is not escalated, or is
+    already assigned. The caller makes sure `staff_id` is staff. No message is written.
+    """
+    stmt = (
+        update(Ticket)
+        .where(
+            Ticket.id == ticket_id,
+            Ticket.status == "escalated",
+            Ticket.assignee_id.is_(None),
+        )
+        .values(assignee_id=staff_id)
+    )
+    return s.execute(stmt).rowcount == 1
+
+
+def reassign_ticket(
+    s: Session, ticket_id: uuid.UUID, by_staff_id: int, to_staff_id: int, reason: str
+) -> bool:
+    """Hand an assigned escalated ticket from one staff member to another.
+
+    `reason` is required (ValueError if blank). On success writes two messages: an
+    internal note by `by_staff_id` with the reason (staff only), and a public system
+    notice for the asker, without the reason. False, writing nothing, when the ticket
+    does not exist, is not escalated, or is unassigned. The caller makes sure
+    `to_staff_id` is staff. The ticket's status does not change.
+    """
+    if not reason.strip():
+        raise ValueError("reason must not be empty")
+    stmt = (
+        update(Ticket)
+        .where(
+            Ticket.id == ticket_id,
+            Ticket.assignee_id.is_not(None),
+            Ticket.status == "escalated",
+        )
+        .values(assignee_id=to_staff_id)
+    )
+    if s.execute(stmt).rowcount == 1:
+        _write_message(
+            s,
+            ticket_id=ticket_id,
+            role="human",
+            # who reassigned is author_id; the target id keeps the hand-over history
+            body=f"Reassigned to staff {to_staff_id}: {reason}",
+            author_id=by_staff_id,
+            is_internal=True,
+        )
+        _write_message(
+            s,
+            ticket_id=ticket_id,
+            role="system",
+            body="Ticket has been reassigned to a different staff member.",
+        )
+        return True
+    return False

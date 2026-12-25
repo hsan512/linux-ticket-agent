@@ -167,6 +167,24 @@ def test_ticket_checks(session, fields, constraint):
     rejected(session, Ticket(requester_id=user.id, title="t", **fields), constraint)
 
 
+BLANKS = ["", "   ", "\n\t "]
+
+
+@pytest.mark.parametrize("title", BLANKS, ids=["empty", "spaces", "tab-newline"])
+def test_ticket_title_must_not_be_blank(session, title):
+    user = add_user(session)
+    rejected(session, Ticket(requester_id=user.id, title=title), "tickets_title_check")
+
+
+def test_ticket_title_may_have_surrounding_whitespace(session):
+    """Only an all-blank title is refused; trimming is the API's job."""
+    user = add_user(session)
+    ticket = Ticket(requester_id=user.id, title=" disk full\n")
+    session.add(ticket)
+    session.flush()
+    assert ticket.id is not None
+
+
 def test_ticket_needs_an_existing_requester(session):
     rejected(
         session, Ticket(requester_id=999_999, title="t"), "tickets_requester_id_fkey"
@@ -270,6 +288,19 @@ def test_message_checks(session, ticket_with_run, fields, constraint):
         **fields,
     )
     rejected(session, msg, constraint)
+
+
+@pytest.mark.parametrize("body", BLANKS, ids=["empty", "spaces", "tab-newline"])
+@pytest.mark.parametrize("role", ["user", "system"])
+def test_message_body_must_not_be_blank(session, ticket_with_run, role, body):
+    user, ticket, _ = ticket_with_run
+    msg = Message(
+        ticket_id=ticket.id,
+        role=role,
+        author_id=user.id if role == "user" else None,
+        body=body,
+    )
+    rejected(session, msg, "messages_body_check")
 
 
 # --- feedback -------------------------------------------------------------------------

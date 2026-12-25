@@ -93,6 +93,9 @@ class Ticket(Base):
         CheckConstraint(
             "(status = 'solved') = (solved_by IS NOT NULL)", name="tickets_solved_check"
         ),
+        CheckConstraint(
+            "title ~ '[^[:space:]]'", name="tickets_title_check"
+        ),  # not blank: at least one non-whitespace character
         Index("tickets_requester_created_idx", "requester_id", desc("created_at")),
         Index(
             "tickets_escalated_idx",
@@ -225,6 +228,9 @@ class Message(Base):
         CheckConstraint(
             "NOT is_internal OR role = 'human'", name="messages_internal_check"
         ),
+        CheckConstraint(
+            "body ~ '[^[:space:]]'", name="messages_body_check"
+        ),  # not blank: at least one non-whitespace character
         Index("messages_ticket_created_idx", "ticket_id", "created_at"),
     )
 
